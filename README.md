@@ -1,146 +1,138 @@
-# Wikala
+# Installing the printer reader on the office computer
 
-Daily cash sheets for a public-writer office: photo of the paper sheet, lines, review, then
-caisse, savings and expenses. Arabic and French, made for phones first.
+The script `wikala-printer.ps1` reads the photocopier (Konica Minolta bizhub C224e) every
+30 minutes and sends what it read to the online storage. The Wikala app picks the files up by
+itself within a minute, and the « آلة النسخ » page shows them.
 
-Python (FastAPI, SQLite) serves a JSON API and the built React app (TypeScript, Tailwind,
-Radix, TanStack Query).
+It only reads the photocopier, it never changes anything on it. Nothing stays open on the
+screen: Windows starts the script every 30 minutes, it works a few seconds, and stops. When
+nothing was printed it sends nothing.
 
-## Run with Docker
+## Before you start
 
-```bash
-docker compose up -d --build                         # http://127.0.0.1:8000, also after a code change
-docker compose exec app python -m app.create_admin   # first time, or to reset the owner password
-docker compose logs -f                               # what it is doing
-docker compose down                                  # stop
+On the office computer:
+
+- **Windows 10 or 11.** The script uses Windows PowerShell, which is already installed. Nothing
+  to download.
+- **An administrator account** for the installation only (to create the scheduled task).
+- **Same network as the photocopier.** Check: open `http://192.168.11.21` in a browser on this
+  computer; the photocopier's page (PageScope Web Connection) must open.
+- **Internet access**, to send the files. Without internet the files wait on the computer and
+  leave as soon as it is back.
+- **The date and time of the computer must be correct** (Settings › Time & language › Set time
+  automatically). The storage refuses uploads from a clock more than 15 minutes wrong.
+- **The computer must be on during work hours.** It reads only while it is on: set it not to go to
+  sleep (Settings › System › Power › Sleep: Never). When it was off or asleep, it reads as soon as
+  it is back, and the totals of the day stay right.
+
+On the photocopier (usually already the case, check once in its web page, administrator login):
+
+- **A fixed address**: `192.168.11.21`. If it changes, put the new one in the settings file.
+  The safest is to reserve the address for the photocopier in the internet box.
+- **SNMP v1 on, read community `public`** (Network › SNMP Setting).
+- **IPP on** (Network › IPP Setting).
+- **Web page on** (PageScope Web Connection, `http://192.168.11.21`), with the job history open to the public user: it is the job's number of copies and pages of the original. It is on by default.
+
+## Files to copy
+
+Copy these two files into a folder on the office computer, for example `C:\Wikala\`:
+
+- `wikala-printer.ps1`, the script
+- `wikala-printer.config.json`, its settings, with the keys of the online storage
+
+The settings file looks like `wikala-printer.config.example.json`:
+
+```json
+{
+  "PrinterIp": "192.168.11.21",
+  "S3Endpoint": "https://YOUR-PROJECT.storage.supabase.co/storage/v1/s3",
+  "S3Region": "eu-west-2",
+  "S3AccessKey": "...",
+  "S3SecretKey": "...",
+  "Bucket": "job list",
+  "IntervalMinutes": 30
+}
 ```
 
-The database and photos stay in `data/`, outside the container. Do not run the Docker version and
-the version below at the same time: both would write to the same database.
+It holds the keys of the storage: do not share this file or this folder, and do not leave
+another copy on a USB stick or in an email.
 
-To allow phones on the same Wi-Fi, put `WIKALA_BIND=0.0.0.0` in a file named `.env`, run `up` again
-and open the computer's IP address. This is plain HTTP: use it only on a network you trust.
-Other settings, such as `ANTHROPIC_API_KEY`, go in `.env` too.
+## Install
 
-After changing `requirements.txt`: `uv pip compile --universal --python-version 3.12 requirements.txt -o requirements.lock`
-
-## Run without Docker
-
-```bash
-.venv/bin/python -m app.create_admin                 # once: creates the owner account
-.venv/bin/uvicorn app.main:app --reload              # http://127.0.0.1:8000
-```
-
-New machine, with Python 3.12:
-
-```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-nodeenv -p --node=lts --prebuilt                     # Node.js, inside .venv only
-cd frontend && npm install && npm run build
-```
-
-To try it from a phone on the same Wi-Fi, add `--host 0.0.0.0` and open the computer's IP address.
-
-## Change the frontend
-
-Keep the server running, then in a second terminal:
-
-```bash
-source .venv/bin/activate && cd frontend
-npm run dev                                          # http://localhost:5173, updates as you save
-npm run build                                        # when done: what port 8000 serves
-```
-
-## Automatic photo reading (optional)
-
-Needs a Claude Console account, which is billed per photo: run `ant auth login`, or set
-`ANTHROPIC_API_KEY`, then restart. Photos are then sent to Anthropic when someone presses the
-button. Without it the button is hidden and lines are typed next to the photo.
-
-## Printer (Konica Minolta bizhub)
-
-The office Windows computer reads the printer every 30 minutes and uploads what changed to a
-Supabase Storage bucket; the app imports each new file once, within a minute. Installing it on
-the office computer, step by step: [tools/windows/README.md](tools/windows/README.md).
-The steps below use a bucket named `printer`; this office's bucket is `job list`.
-
-1. In Supabase: Storage, create a **private** bucket named `printer`. In the SQL editor, let the
-   office computer only add files, never read or list them:
-
-   ```sql
-   create policy "printer: upload only" on storage.objects
-     for insert to anon with check (bucket_id = 'printer');
-   ```
-
-2. On the office computer, copy `tools/windows/` (for example to `C:\Wikala\`), rename
-   `wikala-printer.config.example.json` to `wikala-printer.config.json` and fill in the printer
-   address and the S3 keys (Storage, S3 access keys). S3 keys can read and delete everything in
-   the project's storage: instead, `SupabaseUrl` with the **publishable** key and the upload-only
-   policy above lets the office computer add files and nothing else. In PowerShell opened as administrator:
+1. Start menu › type `PowerShell` › right click **Windows PowerShell** › **Run as administrator**.
+2. Go to the folder:
 
    ```powershell
    cd C:\Wikala
-   powershell -ExecutionPolicy Bypass -File .\wikala-printer.ps1 -Once      # test: reads, uploads nothing
-   powershell -ExecutionPolicy Bypass -File .\wikala-printer.ps1 -Install   # every 30 minutes, and after each start
+   Unblock-File .\wikala-printer.ps1
    ```
 
-   Its log is `C:\ProgramData\WikalaPrinter\log.txt`; files wait in `outbox\` while offline.
+   (`Unblock-File` is needed when the script came from the internet or an email.)
+3. Test, without sending anything:
 
-3. For the app, add the keys to `.env` (it stays on the server), then `docker compose up -d`:
-
-   ```
-   SUPABASE_S3_ENDPOINT=https://YOUR-PROJECT.storage.supabase.co/storage/v1/s3
-   SUPABASE_S3_REGION=eu-west-2
-   SUPABASE_S3_ACCESS_KEY=...
-   SUPABASE_S3_SECRET_KEY=...
-   PRINTER_BUCKET="job list"
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\wikala-printer.ps1 -Once
    ```
 
-   Or, without S3, `SUPABASE_URL` and the **secret** key as `SUPABASE_SECRET_KEY`.
+   It prints the counters and the last jobs, with document names, and ends with
+   `Read only: nothing was saved or uploaded.` If it shows an error, see *Problems* below.
+4. Send once, to check the upload:
 
-Photocopies appear in the job list as user `COPY` with no name. A job's pages come from the
-counters and are left blank when several jobs of the same kind finished between two readings. On a Mac,
-`tools/printer_counters.sh` shows the same information once.
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\wikala-printer.ps1 -SendNow
+   ```
 
-## Rules
+   The last line of the log must be `Done: nothing waiting.` (see *Check that it works*), and
+   within a minute the documents appear in the app's « آلة النسخ » page.
+5. Install:
 
-- One sheet per day: draft → submitted → approved (or returned with a reason).
-- Reste en caisse = opening + services + photocopies − expenses − put in savings + taken from savings.
-- If the cash was counted, the counted amount is the closing amount, and any gap is shown.
-- The balances and monthly figures count approved sheets only.
-- Pay: each worker has rules that start on a given month: a monthly salary, plus a percentage of
-  the office's daily total, opening cash included, above a threshold (700 DH in a day, 10% above 300 → 40 DH). Either
-  can be 0. Payments are expenses linked to the worker; pay only counts as an expense once paid.
-- Workers and managers each see their own pay on « أجرتي »: salary, percentage with the days that earned
-  it, payments received and what is still owed. Nobody sees a colleague's there.
-- Deactivating a worker ends their pay after the current month.
-- Expenses paid from savings (electricity, wifi, salaries) have their own page, outside the daily
-  sheets. They lower the savings, not the caisse. Anyone may enter one; it counts once a manager
-  or the owner approves it. The owner's own entries count at once.
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\wikala-printer.ps1 -Install
+   ```
 
-| | Worker | Manager | Owner |
-|---|---|---|---|
-| Create, fill and submit a sheet | own | all | all |
-| Approve or return | | others' sheets | all |
-| Withdraw from savings, see dashboard | | yes | yes |
-| Reopen an approved sheet, staff, prices, starting savings | | | yes |
+   It answers `Installed: reads every 30 min and 2 minutes after each start.`
 
-## Settings (environment)
+That's all. The task runs even when nobody is logged in, and starts again by itself after a
+restart of the computer, a power cut, or an update of Windows.
 
-| Variable | Meaning |
+Do not move or rename the folder after installing: the task remembers where the script is. To
+move it, uninstall, move, and install again.
+
+## Check that it works
+
+- **Log**: `C:\ProgramData\WikalaPrinter\log.txt`. Every 30 minutes a line `Saved …` when
+  something was printed or copied, then `Sent …` and `Done: nothing waiting.`
+- **Task Scheduler** (Start menu › *Task Scheduler*): task **Wikala printer**, *Last Run Result*
+  `The operation completed successfully (0x0)`, and *Next Run Time* within 30 minutes.
+- **The app**: « آلة النسخ » shows « آخر قراءة من الآلة » « آخر تشغيل للسكريبت في المكتب » with a time less than 30 minutes ago, and the name of the
+  office computer. It turns orange when the script has not run for more than an hour.
+
+## Change, stop, update
+
+- **Another interval**: change `IntervalMinutes` in the settings file, then run `-Install` again.
+  The printer does not record the paper size of each job, only how many A4 and A5 sheets it used:
+  when several jobs share a reading, the app shows the likely size with a « ؟ ». A shorter interval
+  gives more exact sizes. The totals of the day are exact either way. Do not go above 60: the photocopier only remembers its last 50 jobs, and a busy hour
+  could go beyond.
+- **Send now** without waiting: `-SendNow` (as in step 4), or right click the task › *Run*.
+- **New version of the script**: replace `wikala-printer.ps1` in the same folder. Nothing else
+  to do; the next run uses it.
+- **Stop**: in PowerShell as administrator, `powershell -ExecutionPolicy Bypass -File .\wikala-printer.ps1 -Uninstall`.
+  The files already read stay in `C:\ProgramData\WikalaPrinter`.
+
+## Problems
+
+| What you see | What to do |
 |---|---|
-| `WIKALA_DATA` | Folder for the database, photos and session key (default `data/`). **Back this up.** |
-| `DATABASE_URL` | Another database instead of SQLite |
-| `WIKALA_HTTPS=1` | Required online: cookies are sent over HTTPS only |
-| `WIKALA_SECRET` | Session key, instead of the generated file |
-| `WIKALA_READER=0` | Turn photo reading off |
-| `WIKALA_READER_MODEL` | Claude model used to read photos |
-| `SUPABASE_S3_*`, or `SUPABASE_URL` and `SUPABASE_SECRET_KEY` | Import printer files (see Printer); off when unset |
-| `PRINTER_BUCKET` | Bucket of the printer files (default `printer`) |
+| `running scripts is disabled on this system` | Write the command as above, with `powershell -ExecutionPolicy Bypass -File`. |
+| `Open PowerShell as administrator` | Close PowerShell, open it again with *Run as administrator*. |
+| `Missing settings file` | `wikala-printer.config.json` must be in the same folder as the script. |
+| `The printer did not answer SNMP` | The photocopier is off, its address changed, or SNMP is off. Open `http://192.168.11.21` in a browser. |
+| `Job list: …` in the log, or no jobs in the `-Once` result | IPP is off on the photocopier. |
+| `Job history: …` in the log, or `"pages": null` on jobs in the `-Once` result | The photocopier's web page does not answer, or asks for a login. Jobs are still saved, without copies and pages. |
+| `Upload of … refused (403)` or `SignatureDoesNotMatch` | Check the keys in the settings file and the computer's date and time. |
+| `Upload of … failed` | No internet at that moment: the file waits and leaves at the next run. |
+| `… file(s) still waiting to be sent` | No internet: they leave at the next run once it is back. Nothing to do. |
 
-## Code
-
-`app/ledger.py` holds the business rules, `app/main.py` the API, `app/reader.py` the photo
-reading. In `frontend/src`, `pages/` holds one file per screen, `lib/draft.ts` the sheet being
-edited, `lib/i18n.tsx` every text and `app.css` the colours. Tests: `.venv/bin/python -m pytest`.
+Files that wait are in `C:\ProgramData\WikalaPrinter\outbox`. Never delete them: they are the
+readings not sent yet.
