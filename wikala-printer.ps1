@@ -336,16 +336,29 @@ function Read-Jobs {
 
 # ---------- job history of the web page: copies and pages of each job ----------
 
+function Get-Page([string]$url, [string]$cookie) {
+  $req = [System.Net.WebRequest]::Create($url)
+  $req.Timeout = 30000
+  $req.AllowAutoRedirect = $false
+  if ($cookie) { $req.Headers.Add('Cookie', $cookie) }
+  $res = $req.GetResponse()
+  try {
+    $stream = New-Object System.IO.MemoryStream
+    $res.GetResponseStream().CopyTo($stream)
+    return @{ Body = $Utf8.GetString($stream.ToArray()); SetCookie = [string]$res.Headers['Set-Cookie'] }
+  } finally { $res.Close() }
+}
+
 function Read-History {
   # The printer's web page (PageScope Web Connection) keeps, for each of its last jobs, the number
   # of copies and the pages of the original. Reading it as the public user needs a session first.
+  # The cookies are written by hand: Windows PowerShell 5.1 does not send cookies set for an IP address.
   $base = "http://$($Config.PrinterIp)"
-  $null = Invoke-WebRequest -UseBasicParsing -TimeoutSec 20 -SessionVariable web "$base/wcd/index.html?access=JOB_DON"
-  foreach ($c in @(@('vm', 'Html'), @('usr', 'J_DON'))) {
-    $web.Cookies.Add((New-Object System.Net.Cookie($c[0], $c[1], '/', $Config.PrinterIp)))
-  }
-  $res = Invoke-WebRequest -UseBasicParsing -TimeoutSec 30 -WebSession $web "$base/wcd/job_history.xml"
-  [xml]$doc = $Utf8.GetString($res.RawContentStream.ToArray())
+  $first = Get-Page "$base/wcd/index.html?access=JOB_DON" ''
+  if ($first.SetCookie -notmatch '(?:^|[;,]\s*)ID=([^;,\s]+)') { throw 'the printer gave no session' }
+  $page = Get-Page "$base/wcd/job_history.xml" "ID=$($Matches[1]); vm=Html; usr=J_DON"
+  if ($page.Body -notmatch '<JobHistoryList') { throw 'the printer sent its start page instead of the job history' }
+  [xml]$doc = $page.Body.TrimStart([char]0xFEFF)
   $jobs = @{}
   foreach ($h in $doc.SelectNodes('//JobHistoryList/JobHistory')) {
     $id = [long]$h.JobID
