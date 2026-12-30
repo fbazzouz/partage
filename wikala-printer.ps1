@@ -7,6 +7,9 @@
   While the internet is down, files wait in C:\ProgramData\WikalaPrinter\outbox and are sent later,
   oldest first.
 
+  During work hours each run also opens the app's page, so that the free host does not put it to
+  sleep (it does after 15 minutes without a visit).
+
   Works with Windows PowerShell 5.1, built into Windows 10 and 11. Nothing to install.
 
   Usage, in PowerShell opened as administrator, from this folder:
@@ -17,6 +20,7 @@
     .\wikala-printer.ps1 -Uninstall   stop running in the background
   Settings: wikala-printer.config.json, next to this script. Upload either with S3 keys
   (S3Endpoint, S3Region, S3AccessKey, S3SecretKey) or with SupabaseUrl and a publishable SupabaseKey.
+  Optional: AppUrl ("" to never open the app), AwakeFrom and AwakeTo (hours, GMT).
 #>
 [CmdletBinding()]
 param([switch]$Once, [switch]$SendNow, [switch]$Install, [switch]$Uninstall)
@@ -65,6 +69,10 @@ if (-not (Test-Path $ConfigFile)) { throw "Missing settings file: $ConfigFile" }
 $Config = [IO.File]::ReadAllText($ConfigFile, $Utf8) | ConvertFrom-Json
 foreach ($pair in @(@('Community', 'public'), @('Bucket', 'printer'), @('IntervalMinutes', 10), @('S3Region', 'eu-west-2'))) {
   if (-not $Config.($pair[0])) { $Config | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1] -Force }
+}
+# 0 and "" are choices here: only a missing setting takes the usual value.
+foreach ($pair in @(@('AppUrl', 'https://wikala.onrender.com/'), @('AwakeFrom', 8), @('AwakeTo', 20))) {
+  if ($null -eq $Config.($pair[0])) { $Config | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1] -Force }
 }
 if (-not $Config.PrinterIp) { throw 'PrinterIp is missing in the settings file.' }
 New-Item -ItemType Directory -Force -Path $Outbox | Out-Null
@@ -481,6 +489,22 @@ function Send-LastRun([string]$problem) {
   try { [void](Send-File $file "last-run/$Station.json" -Replace) } catch { Log "Last run: $($_.Exception.Message)" }
 }
 
+# Opens the app's page during work hours. Morocco is on GMT: the UTC hour is right even when the
+# time zone of this computer is not. Whatever happens here, the reading is already done and sent.
+function Keep-Awake {
+  if (-not $Config.AppUrl) { return }
+  $hour = (Get-Date).ToUniversalTime().Hour
+  if ($hour -lt [int]$Config.AwakeFrom -or $hour -ge [int]$Config.AwakeTo) { return }
+  try {
+    $req = [System.Net.WebRequest]::Create($Config.AppUrl)
+    $req.Timeout = 90000   # waking up takes about a minute
+    $req.UserAgent = 'printer-reader'
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $req.GetResponse().Close()
+    if ($watch.Elapsed.TotalSeconds -gt 15) { Log ('The app was asleep: awake after {0:N0} s' -f $watch.Elapsed.TotalSeconds) }
+  } catch { Log "App not reached: $($_.Exception.Message)" }
+}
+
 # ---------- one reading ----------
 
 function Read-Printer($state) {
@@ -584,6 +608,7 @@ if ($SendNow) {
     if ($left) { Log "$left file(s) still waiting to be sent" } else { Log 'Done: nothing waiting.' }
   }
   Send-LastRun $problem
+  Keep-Awake
   return
 }
 
@@ -593,5 +618,6 @@ while ($true) {
   try { Run-Once } catch { $problem = $_.Exception.Message; Log "Error: $problem" }
   try { Send-Outbox } catch { Log "Upload error: $($_.Exception.Message)" }
   Send-LastRun $problem
+  Keep-Awake
   Start-Sleep -Seconds (60 * [int]$Config.IntervalMinutes)
 }
