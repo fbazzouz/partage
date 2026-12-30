@@ -1,8 +1,8 @@
 <#
   Wikala printer reader, for the office Windows computer.
 
-  Every 30 minutes it reads the Konica Minolta bizhub, read-only: its page counters by SNMP and its
-  list of finished jobs by IPP. When something changed, it writes a small JSON file and uploads it
+  Every 10 minutes it reads the Konica Minolta bizhub, read-only: its page counters by SNMP, its
+  list of finished jobs by IPP, and its scans from its web page. When something changed, it writes a small JSON file and uploads it
   to the Supabase Storage bucket, in a folder named after the day: 2026-12-21/115930-123-PC.json.
   While the internet is down, files wait in C:\ProgramData\WikalaPrinter\outbox and are sent later,
   oldest first.
@@ -12,7 +12,7 @@
   Usage, in PowerShell opened as administrator, from this folder:
     .\wikala-printer.ps1 -Once        read the printer once and show the result; uploads nothing
     .\wikala-printer.ps1 -SendNow     read the printer once, upload what changed, and stop
-    .\wikala-printer.ps1 -Install     from now on, send every 30 minutes and after every start
+    .\wikala-printer.ps1 -Install     from now on, send every 10 minutes and after every start
     .\wikala-printer.ps1             keep reading every IntervalMinutes in this window (for tests)
     .\wikala-printer.ps1 -Uninstall   stop running in the background
   Settings: wikala-printer.config.json, next to this script. Upload either with S3 keys
@@ -41,7 +41,7 @@ if ($Install -or $Uninstall) {
   Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
   if ($Uninstall) { Write-Host "Stopped. Files in $DataDir were kept."; return }
   if (-not (Test-Path $ConfigFile)) { throw "Create $ConfigFile first." }
-  $minutes = 30
+  $minutes = 10
   $saved = [IO.File]::ReadAllText($ConfigFile, $Utf8) | ConvertFrom-Json
   if ($saved.IntervalMinutes) { $minutes = [int]$saved.IntervalMinutes }
   # Each run reads the printer once, uploads, and stops: Windows starts it again, even after a restart.
@@ -63,7 +63,7 @@ if ($Install -or $Uninstall) {
 
 if (-not (Test-Path $ConfigFile)) { throw "Missing settings file: $ConfigFile" }
 $Config = [IO.File]::ReadAllText($ConfigFile, $Utf8) | ConvertFrom-Json
-foreach ($pair in @(@('Community', 'public'), @('Bucket', 'printer'), @('IntervalMinutes', 30), @('S3Region', 'eu-west-2'))) {
+foreach ($pair in @(@('Community', 'public'), @('Bucket', 'printer'), @('IntervalMinutes', 10), @('S3Region', 'eu-west-2'))) {
   if (-not $Config.($pair[0])) { $Config | Add-Member -NotePropertyName $pair[0] -NotePropertyValue $pair[1] -Force }
 }
 if (-not $Config.PrinterIp) { throw 'PrinterIp is missing in the settings file.' }
@@ -364,11 +364,15 @@ function Read-History {
     $id = [long]$h.JobID
     $copies = $h.SelectSingleNode('JobNumber/CopyNumber')
     $pages = $h.SelectSingleNode('JobNumber/DocumentNumber')
+    $made = $h.SelectSingleNode('JobTime/CreateTime')
     $jobs[$id] = [ordered]@{
       type   = [string]$h.SelectSingleNode('KindOfJob/JobType').InnerText   # Print (prints and copies), Send (scans)
       result = [string]$h.SelectSingleNode('JobResult/Result').InnerText    # End, UserCanceled...
       copies = $(if ($copies) { [int]$copies.InnerText } else { $null })
       pages  = $(if ($pages) { [int]$pages.InnerText } else { $null })     # of the original, for one copy
+      name   = [string]$h.SelectSingleNode('JobCommonMode/JobName').InnerText
+      to     = [string]$h.SelectSingleNode('Destination').InnerText         # where a scan was sent
+      time   = $(if ($made) { '{0:D4}-{1:D2}-{2:D2}T{3:D2}:{4:D2}:00' -f [int]$made.Year, [int]$made.Month, [int]$made.Day, [int]$made.Hour, [int]$made.Minute } else { $null })
     }
   }
   return $jobs
@@ -487,9 +491,7 @@ function Read-Printer($state) {
   $statusText = $(if ($status) { $status | ConvertTo-Json -Depth 4 -Compress } else { '' })
   try { $jobs = Read-Jobs } catch { Log "Job list: $($_.Exception.Message)"; $jobs = @() }
   $history = @{}
-  if (@($jobs).Count) {
-    try { $history = Read-History } catch { Log "Job history: $($_.Exception.Message)" }
-  }
+  try { $history = Read-History } catch { Log "Job history: $($_.Exception.Message)" }
 
   $seen = New-Object 'System.Collections.Generic.HashSet[long]'
   foreach ($id in $state.seen) { [void]$seen.Add($id) }
@@ -511,6 +513,23 @@ function Read-Printer($state) {
         pages        = $(if ($h) { $h.pages } else { $null })   # of the original; copies x pages were made
         result       = $(if ($h) { $h.result } else { $null })
         printer_time = (Read-JobTime $id)
+      })
+    [void]$seen.Add($id)
+  }
+  # Scans are only in the job history: the IPP list has prints and copies.
+  foreach ($id in ($history.Keys | Sort-Object)) {
+    $h = $history[$id]
+    if ($h.type -ne 'Send' -or $seen.Contains($id)) { continue }
+    [void]$new.Add([ordered]@{
+        id           = $id
+        kind         = 'scan'
+        name         = $h.name
+        user         = $h.to
+        state        = $(if ($h.result -eq 'End') { 9 } elseif ($h.result -match 'Cancel') { 7 } else { 8 })
+        copies       = 1
+        pages        = $h.pages
+        result       = $h.result
+        printer_time = $h.time
       })
   }
 
